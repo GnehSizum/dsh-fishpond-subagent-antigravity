@@ -1,5 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="15" fill="#102038"/>
-  <path d="M12 47 32 12l20 35-20-10z" fill="#6ee7dc"/>
-  <path d="M21 51l11-5 11 5" fill="none" stroke="#89adff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Agent Fleet · Antigravity">
+  <defs>
+    <linearGradient id="antigravity-fish" x1="20%" y1="10%" x2="50%" y2="100%">
+      <stop stop-color="#2B63C8" offset="0"/>
+      <stop stop-color="#0A235E" offset="1"/>
+    </linearGradient>
+    <linearGradient id="antigravity-mark" gradientUnits="userSpaceOnUse" x1="20" y1="13" x2="37" y2="53">
+      <stop stop-color="#7CD5FF" offset="0"/>
+      <stop stop-color="#308FE4" offset="1"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="#F1F7FF"/>
+  <g transform="translate(10.46 -4.55) scale(0.72)" fill="url(#antigravity-mark)">
+    <path d="M13.9 46.05Q11.3 47.35 12.75 44.8L30.6 13.5Q32 11.05 33.4 13.5L51.25 44.8Q52.7 47.35 50.1 46.05L33.1 37.55Q32 37 30.9 37.55Z"/>
+    <path d="M21 51 32 46 43 51" fill="none" stroke="url(#antigravity-mark)" stroke-linecap="round" stroke-linejoin="round" stroke-width="4.6"/>
+  </g>
+  <path transform="translate(32.5 43.5) scale(2.48) rotate(-11) translate(-12 -16)" fill="url(#antigravity-fish)"
+    d="M1.88 13.06 C2.56 20.75 10.87 25.44 16.28 19.8 Q16.86 19.18 17.57 19.31 C19.49 19.69 21.19 18.71 21.84 17.33 Q22.2 16.58 21.3 16.61 Q18.2 16.71 16.4 14.74 Q15.86 14.16 15.44 14.82 Q14.77 15.75 15.19 17.07 Q15.36 17.59 14.69 17.73 Q12.52 18.18 11.37 16.53 Q11.05 16.06 11.49 15.69 L12.72 14.69 Q13.29 14.22 12.6 13.81 Q11.33 13.07 9.69 13.28 Q9.38 13.31 9.17 13.08 C6 9.6 1.57 9.52 1.88 13.06 Z"/>
 </svg>

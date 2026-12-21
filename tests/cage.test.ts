@@ -7,17 +7,20 @@ import {
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { cageArgs, openAgy, spawnCagedAgy } from '../src/cage.ts'
+import { cageArgs, cageEnv, checkWorkspace, openAgy, spawnCagedAgy } from '../src/cage.ts'
 import { privateHome } from '../src/oauth.ts'
 
-const paths = vi.hoisted(() => ({ root: '', available: true }))
+const paths = vi.hoisted(() => ({ root: '', available: true, mounts: '' }))
 vi.mock('node:child_process', () => ({ execFile: vi.fn(), spawn: vi.fn() }))
 vi.mock('node:os', () => ({ userInfo: () => ({ homedir: paths.root }) }))
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>()
   return {
     ...fs,
-    lstatSync: (path: string) => path === '/usr/bin/bwrap' ? { isFile: () => paths.available } : fs.lstatSync(path),
+    lstatSync: (path: string, options?: { throwIfNoEntry: boolean }) =>
+      path === '/usr/bin/bwrap' ? { isFile: () => paths.available } : fs.lstatSync(path, options),
+    readFileSync: (path: string, encoding: BufferEncoding) =>
+      path === '/proc/self/mountinfo' && paths.mounts ? paths.mounts : fs.readFileSync(path, encoding),
     accessSync: (path: string, mode: number) => {
       if (path !== '/usr/bin/bwrap') fs.accessSync(path, mode)
     },
@@ -31,6 +34,7 @@ let binary: string
 
 beforeEach(() => {
   paths.available = true
+  paths.mounts = ''
   paths.root = mkdtempSync(join(process.cwd(), 'node_modules', 'test-agy-'))
   mkdirSync(join(paths.root, '.local/bin'), { recursive: true })
   binary = join(paths.root, '.local/bin/agy')
@@ -166,4 +170,71 @@ it('does not spawn if the request is cancelled while retrieving OAuth', async ()
   expect(bytes.every(b => b === 0)).toBe(true)
   expect(spawn).not.toHaveBeenCalled()
   expect(readdirSync(paths.root)).toEqual(['.local'])
+})
+
+it('requires canonical directories and rejects home, runtime conflicts and escaped nested mount points', () => {
+  const cwd = join(paths.root, 'repo space')
+  mkdirSync(cwd)
+  symlinkSync(cwd, join(paths.root, 'alias'))
+  for (const path of ['/', paths.root, '/tmp', '/proc', '.', join(paths.root, '.local'), binary, cwd + '/.', join(paths.root, 'alias')]) {
+    expect(() => checkWorkspace(path)).toThrow()
+  }
+  const escaped = cwd.replace(' ', '\\040')
+  paths.mounts = '1 2 0:3 / ' + escaped + '-other/data rw - tmpfs none rw'
+  expect(() => checkWorkspace(cwd)).not.toThrow()
+  paths.mounts += '\n3 4 0:5 / ' + escaped + '/nested rw - tmpfs none rw'
+  expect(() => checkWorkspace(cwd)).toThrow('Nested mount')
+})
+
+it.each(['file', 'directory', 'absent'])('pins the workspace with .git %s and closes all inherited fds', async kind => {
+  const cwd = join(paths.root, 'repo')
+  mkdirSync(cwd)
+  const git = join(cwd, '.git')
+  if (kind === 'file') writeFileSync(git, 'fixture')
+  if (kind === 'directory') mkdirSync(git)
+  const child = Object.assign(new EventEmitter(), {
+    pid: 12345, stdin: new PassThrough(), stdout: new PassThrough(), stdio: [null, null, null, new PassThrough()],
+  })
+  let home = ''
+  const expected = kind === 'absent' ? [cwd] : [cwd, git]
+  vi.mocked(spawn).mockImplementationOnce((_command, _args, options) => {
+    const files = options!.stdio as number[]
+    home = readlinkSync('/proc/self/fd/' + files[5])
+    expect(files.slice(6).map(fd => readlinkSync('/proc/self/fd/' + fd))).toEqual(expected)
+    return child as unknown as ChildProcess
+  })
+  const transport = await spawnCagedAgy(signal, () => Buffer.from('fixture'), cwd)
+  const [, args, options] = vi.mocked(spawn).mock.calls[0]
+  expect(options!.env).toEqual({ ...cageEnv, PATH: '/bin' })
+  expect(args!.slice(args!.indexOf('--ro-bind-fd'))).toEqual([
+    '--ro-bind-fd', '4', '/agy', '--bind-fd', '5', '/tmp/home',
+    '--ro-bind', '/bin/sh', '/bin/sh', '--bind-fd', '6', cwd,
+    ...(kind === 'absent' ? [] : ['--ro-bind-fd', '7', git]),
+    '--remount-ro', '/', '--seccomp', '3', '--chdir', cwd, '--', '/agy', 'acp',
+  ])
+  for (const fd of (options!.stdio as number[]).slice(4)) expect(() => fstatSync(fd)).toThrow()
+  expect(existsSync(home)).toBe(true)
+  child.emit('close', 0)
+  expect(await transport.closed).toBe(true)
+  expect(existsSync(home)).toBe(false)
+})
+
+it('refuses a redirected .git and rolls back HOME without spawning', async () => {
+  const cwd = join(paths.root, 'repo')
+  mkdirSync(cwd)
+  symlinkSync('/tmp', join(cwd, '.git'))
+  await expect(spawnCagedAgy(signal, () => Buffer.from('fixture'), cwd)).rejects.toThrow('Unsafe git metadata')
+  expect(spawn).not.toHaveBeenCalled()
+  expect(readdirSync(paths.root)).toEqual(['.local', 'repo'])
+})
+
+it('rolls back every workspace descriptor and HOME on launch failure', async () => {
+  const cwd = join(paths.root, 'repo')
+  mkdirSync(join(cwd, '.git'), { recursive: true })
+  vi.mocked(spawn).mockImplementationOnce(() => { throw Error('fixture') })
+  await expect(spawnCagedAgy(signal, () => Buffer.from('fixture'), cwd)).rejects.toThrow('fixture')
+  const fds = (vi.mocked(spawn).mock.calls[0][2]!.stdio as number[]).slice(4)
+  expect(fds).toHaveLength(4)
+  for (const fd of fds) expect(() => fstatSync(fd)).toThrow()
+  expect(readdirSync(paths.root)).toEqual(['.local', 'repo'])
 })

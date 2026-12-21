@@ -1,13 +1,14 @@
 import { getEventListeners } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   NO_START_CAPABILITIES, type ResolvedSubagentStartRequest, type SubagentProvider,
 } from '@deepseek-ai/dsh-subagent'
-import { expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { apply, Config, name } from '../src/index.ts'
-import { startAgyRun } from '../src/run.ts'
+import { startAgyRun, type Isolation } from '../src/run.ts'
 
 function register(config: Config) {
   let provider!: SubagentProvider
@@ -19,7 +20,9 @@ function register(config: Config) {
 
 it('registers a fresh one-shot provider and the matching tool', () => {
   expect(name).toBe('dsh-fleet-subagent-antigravity')
-  expect(Config({})).toMatchObject({ providerName: 'fleet-antigravity', timeoutMs: 900000 })
+  expect(Config({})).toMatchObject({ providerName: 'fleet-antigravity', timeoutMs: 900000, isolation: 'workspace-write' })
+  expect(Config({ isolation: 'empty' }).isolation).toBe('empty')
+  expect(() => register({ isolation: 'invalid' as Isolation })).toThrow('isolation')
   const provider = register({})
   expect(provider.name).toBe('fleet-antigravity')
   expect(provider.capabilities).toBe(NO_START_CAPABILITIES)
@@ -45,10 +48,18 @@ function update(sessionUpdate: string, content?: object, sessionId = 's') {
 }
 const chunk = (text: string) => update('agent_message_chunk', { type: 'text', text })
 
+let cwd: string
+beforeAll(() => {
+  cwd = mkdtempSync(join(process.cwd(), 'node_modules', 'test-workspace-'))
+  symlinkSync('/tmp', join(cwd, 'outside'))
+  symlinkSync('../missing', join(cwd, 'dangling'))
+})
+afterAll(() => rmSync(cwd, { recursive: true, force: true }))
+
 function fixture(replies: object[] = [hello, session], autoClose = true) {
   const controller = new AbortController()
   const request: ResolvedSubagentStartRequest = {
-    parent: {} as ResolvedSubagentStartRequest['parent'], signal: controller.signal, cwd: process.cwd(),
+    parent: {} as ResolvedSubagentStartRequest['parent'], signal: controller.signal, cwd,
     prompt: [{ type: 'text', text: 'context' }, { type: 'text', text: 'task' }],
   }
   const input = new PassThrough()
@@ -57,7 +68,7 @@ function fixture(replies: object[] = [hello, session], autoClose = true) {
   const closed = Promise.withResolvers<boolean>()
   const kill = vi.fn(() => { if (autoClose) closed.resolve(false) })
   const launch = vi.fn(async () => ({ input, output, kill, closed: closed.promise }))
-  const start = (timeoutMs = 5000) => startAgyRun(request, timeoutMs, launch)
+  const start = (timeoutMs = 5000, isolation?: Isolation) => startAgyRun(request, timeoutMs, launch, isolation)
   function send(frame: object) {
     output.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n')
   }
@@ -78,7 +89,7 @@ function fixture(replies: object[] = [hello, session], autoClose = true) {
 
 it('sends only text to a new empty session, ignores metadata and thoughts, and decodes split UTF-8', async () => {
   const f = fixture()
-  const run = await f.start()
+  const run = await f.start(undefined, 'empty')
   expect(f.frames).toEqual([
     { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } },
     { jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/tmp/review', mcpServers: [] } },
@@ -111,7 +122,8 @@ it.each([
   ['permission', { method: 'session/request_permission', id: 'ask', params: { sessionId: 's' } }],
 ] as const)('fails closed on %s without returning private details', async (label, frame) => {
   const f = fixture()
-  const run = await f.start()
+  const empty = ['tool', 'tool-update', 'permission'].includes(label)
+  const run = await f.start(undefined, empty ? 'empty' : 'workspace-write')
   f.send(chunk('/private/fake'))
   f.send(frame)
   const result = await run.result
@@ -211,4 +223,124 @@ it('keeps concurrent sessions independent when one is disposed', async () => {
   expect(await b.result).toEqual({ stopReason: 'completed', output: [{ type: 'text', text: 'other' }] })
   first.released()
   second.released()
+})
+
+const options = [
+  { kind: 'allow_always', optionId: 'always' }, { kind: 'reject_once', optionId: 'no' },
+  { kind: 'allow_once', optionId: 'yes' },
+]
+const permission = (call: object, choices = options, sessionId = 's') => ({
+  method: 'session/request_permission', id: 'ask',
+  params: { sessionId, options: choices, toolCall: { toolCallId: 't', ...call } },
+})
+const notification = (call: object, sessionUpdate = 'tool_call', sessionId = 's') => ({
+  method: 'session/update', params: { sessionId, update: { sessionUpdate, toolCallId: 't', ...call } },
+})
+const write = (path: string) => ({ name: 'write_file', kind: 'edit', locations: [{ path }] })
+const command = (CommandLine: string) => ({ name: 'run_command', kind: 'execute', args: { CommandLine } })
+
+it('defaults to the workspace, handles ACP tools, and returns only the final text', async () => {
+  const f = fixture()
+  const run = await f.start()
+  expect(f.launch).toHaveBeenCalledWith(expect.any(AbortSignal), cwd)
+  expect(f.frames[1]).toMatchObject({ params: { cwd, mcpServers: [] } })
+  const call = { ...write(join(cwd, 'file')), args: { path: 'file', content: 'private' } }
+  f.send(notification(call))
+  f.send(permission(call))
+  expect(f.frames.at(-1)).toEqual({
+    jsonrpc: '2.0', id: 'ask', result: { outcome: { outcome: 'selected', optionId: 'yes' } },
+  })
+  f.send(notification({ status: 'completed', rawOutput: 'private' }, 'tool_call_update'))
+  f.send(chunk('done'))
+  f.send(end)
+  f.close(true)
+  expect(await run.result).toEqual({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }] })
+  expect(f.kill).not.toHaveBeenCalled()
+  f.released()
+})
+
+it.each([
+  ['read', { name: 'view_file', args: { AbsolutePath: 'src/index.ts' } }, 'yes'],
+  ['edit', { kind: 'edit', rawInput: { TargetFile: 'src/index.ts' } }, 'yes'],
+  ['write', { name: 'write_to_file', args: { TargetFile: 'new' } }, 'yes'],
+  ['literal command', command('touch file'), 'yes'],
+  ['status', command('git status --short'), 'yes'],
+  ['shell', { kind: 'execute', rawInput: { command: 'pwd' } }, 'yes'],
+  ['outside', write('/tmp/private'), 'no'],
+  ['relative escape', write('../other/file'), 'no'],
+  ['git', write('.git/config'), 'no'],
+  ['git file', write('.git'), 'no'],
+  ['link', write('outside/file'), 'no'],
+  ['dangling', write('dangling'), 'no'],
+  ['hidden target', { ...write('file'), rawInput: { TargetFile: '/tmp/file' } }, 'no'],
+  ['patch move', { name: 'apply_patch', args: { input: '*** Update File: file\n*** Move to: .git/config' } }, 'no'],
+  ['missing target', { name: 'write_file' }, 'no'],
+  ['nested', { name: 'spawn_agent', kind: 'edit', locations: [{ path: 'file' }] }, 'no'],
+  ['unknown', { name: 'dangerous', kind: 'read', locations: [{ path: 'file' }] }, 'no'],
+  ['read outside', { name: 'read_file', args: { path: '/tmp/home' } }, 'no'],
+  ['red', command('sudo ls'), 'no'],
+  ['sensitive', command('cat .env'), 'no'],
+  ['review', command('python script.py'), 'no'],
+  ['compound', command('ls && touch file'), 'no'],
+  ['shell write', command('mkdir -p /tmp/private'), 'no'],
+  ['shell git', command('touch .git/index'), 'no'],
+  ['shell cwd', { name: 'shell', args: { cmd: 'pwd', Cwd: '/tmp' } }, 'no'],
+] as const)('selects a one-time permission for %s', async (_, call, optionId) => {
+  const f = fixture()
+  const run = await f.start()
+  f.send(permission(call))
+  expect(f.frames.at(-1)).toEqual({
+    jsonrpc: '2.0', id: 'ask', result: { outcome: { outcome: 'selected', optionId } },
+  })
+  await run.dispose()
+})
+
+it('cancels missing or ambiguous one-time options without granting persistent permissions', async () => {
+  const f = fixture()
+  const run = await f.start()
+  for (const frame of [
+    permission(write('file'), options.slice(0, 2)), permission(write('/tmp/file'), []),
+    permission(write('file'), [...options, { kind: 'reject_once', optionId: 'yes' }]),
+  ]) {
+    f.send(frame)
+    expect(f.frames.at(-1)).toEqual({ jsonrpc: '2.0', id: 'ask', result: { outcome: { outcome: 'cancelled' } } })
+  }
+  expect(f.kill).not.toHaveBeenCalled()
+  await run.dispose()
+})
+
+it.each([
+  notification(write('/tmp/private')),
+  notification({ name: 'subagent_other' }),
+  notification({ kind: 'edit', rawInput: { TargetFile: '.git/config' } }, 'tool_call_update'),
+  notification({ locations: [{ path: '/tmp/private' }] }, 'tool_call_update'),
+  notification({ locations: [{ path: '.git/index' }] }, 'tool_call_update'),
+  notification({ content: [{ type: 'diff', path: '/tmp/private' }] }, 'tool_call_update'),
+  notification(command('cp private /tmp/outside')),
+  notification(command('sudo private')),
+  notification(write('file'), 'tool_call', 'other'),
+  permission(write('file'), options, 'other'),
+  permission({ ...write('file'), sessionId: 'other' }),
+])('terminates on unsafe tools or cross-session frames %#', async frame => {
+  const f = fixture()
+  const run = await f.start()
+  f.send(chunk('private'))
+  f.send(frame)
+  f.send(end)
+  f.close(true)
+  expect(await run.result).toEqual({
+    output: [], stopReason: 'error', diagnostic: expect.stringMatching(/^Antigravity \(stage: prompt, category: (permission|protocol)\)$/),
+  })
+  expect(f.frames).toHaveLength(3)
+  expect(f.kill).toHaveBeenCalledOnce()
+  f.released()
+})
+
+it('cancels even a valid workspace permission in empty mode', async () => {
+  const f = fixture()
+  const run = await f.start(undefined, 'empty')
+  f.send(permission(write('file')))
+  expect(f.frames.at(-1)).toMatchObject({ result: { outcome: { outcome: 'cancelled' } } })
+  expect((await run.result).stopReason).toBe('error')
+  expect(f.kill).toHaveBeenCalledOnce()
 })

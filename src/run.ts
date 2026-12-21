@@ -5,7 +5,8 @@ import {
   type ResolvedSubagentStartRequest, type SubagentResult, type SubagentRun,
 } from '@deepseek-ai/dsh-subagent'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
-import { cageCwd, spawnCagedAgy, type AcpTransport } from './cage.ts'
+import { toolDecision, permissionOutcome } from './policy.ts'
+import { cageCwd, checkWorkspace, spawnCagedAgy, type AcpTransport } from './cage.ts'
 
 export const DEFAULT_TIMEOUT_MS = 900_000
 
@@ -31,16 +32,20 @@ function diagnostic(stage: Stage, category: Category) {
   return `Antigravity (stage: ${stage}, category: ${category})`
 }
 
-type Launcher = (signal: AbortSignal) => Promise<AcpTransport>
+export type Isolation = 'workspace-write' | 'empty'
+type Launcher = (signal: AbortSignal, workspace?: string) => Promise<AcpTransport>
 
 export async function startAgyRun(
-  request: ResolvedSubagentStartRequest, timeoutMs = DEFAULT_TIMEOUT_MS, launch: Launcher = spawnCagedAgy,
+  request: ResolvedSubagentStartRequest, timeoutMs = DEFAULT_TIMEOUT_MS,
+  launch: Launcher = (signal, cwd) => spawnCagedAgy(signal, undefined, cwd), isolation: Isolation = 'workspace-write',
 ): Promise<SubagentRun> {
   const { signal, prompt } = request
+  const workspace = isolation === 'workspace-write' ? request.cwd : undefined
   let text: string
   try {
     checkTimeout(timeoutMs)
     assertUsableCwd('Antigravity', 'cwd', request.cwd)
+    if (workspace !== undefined) checkWorkspace(workspace)
     if (!Array.isArray(prompt) || !prompt.length) throw Error()
     const parts: string[] = []
     for (const block of prompt) {
@@ -65,7 +70,7 @@ export async function startAgyRun(
 
   let transport: AcpTransport
   try {
-    transport = await launch(controller.signal)
+    transport = await launch(controller.signal, workspace)
   } catch {
     release()
     throw Error(diagnostic('cage', controller.signal.reason ?? 'process'))
@@ -95,17 +100,14 @@ export async function startAgyRun(
     const frame = JSON.parse(line)
     if (frame?.jsonrpc !== '2.0' || stage === 'close') return stop('protocol')
     if ('error' in frame) return stop('rpc')
-    if (frame.method === 'session/request_permission' &&
-        (typeof frame.id === 'string' || Number.isSafeInteger(frame.id))) {
-      send({ id: frame.id, result: { outcome: { outcome: 'cancelled' } } })
-      return stop('permission')
-    }
-
     const { result, params } = frame
-    const update = params?.update
+    const permission = frame.method === 'session/request_permission'
+    const update = permission ? undefined : params?.update
     if ('method' in frame) {
-      if (stage !== 'prompt' || frame.method !== 'session/update' || 'id' in frame || 'result' in frame ||
-          params?.sessionId !== sessionId || !update) return stop('protocol')
+      if (stage !== 'prompt' || 'result' in frame || params?.sessionId !== sessionId) return stop('protocol')
+      if (permission) {
+        if (typeof frame.id !== 'string' && !Number.isSafeInteger(frame.id)) return stop('protocol')
+      } else if (frame.method !== 'session/update' || 'id' in frame || !update) return stop('protocol')
     } else {
       const expected = stage === 'initialize' ? 1 : stage === 'session' ? 2 : 3
       if (frame.id !== expected || 'params' in frame || !result ||
@@ -113,7 +115,7 @@ export async function startAgyRun(
       if (stage === 'initialize') {
         if (result.protocolVersion !== 1 || result.agentInfo?.name !== 'Antigravity ACP Server') return stop('protocol')
         stage = 'session'
-        return send({ id: 2, method: 'session/new', params: { cwd: cageCwd, mcpServers: [] } })
+        return send({ id: 2, method: 'session/new', params: { cwd: workspace ?? cageCwd, mcpServers: [] } })
       }
       if (stage === 'session') {
         sessionId = result.sessionId
@@ -124,7 +126,7 @@ export async function startAgyRun(
       }
     }
 
-    for (const source of [frame, result, params, update, update?.content, result?.usage]) {
+    for (const source of [frame, result, params, params?.toolCall, update, update?.content, result?.usage]) {
       for (const report of [source, source?.models, source?._meta]) {
         if (!report || typeof report !== 'object') continue
         if ('sessionId' in report && report.sessionId !== sessionId) return stop('protocol')
@@ -137,7 +139,15 @@ export async function startAgyRun(
       stage = 'prompt'
       send({ id: 3, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text }] } })
       ready.resolve()
+    } else if (permission) {
+      const outcome = workspace && permissionOutcome(params.toolCall, params.options, workspace)
+      send({ id: frame.id, result: { outcome: outcome ?? { outcome: 'cancelled' } } })
+      if (!outcome) stop('permission')
     } else if (update) {
+      if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+        if (!workspace || toolDecision(update, workspace) === 'deny') return stop('permission')
+        return
+      }
       if (ignored.has(update.sessionUpdate)) return
       if (update.sessionUpdate !== 'agent_message_chunk' || update.content?.type !== 'text' ||
           typeof update.content.text !== 'string') return stop('protocol')

@@ -19,12 +19,12 @@ function register(config: Config) {
 }
 
 it('registers a fresh one-shot provider and the matching tool', () => {
-  expect(name).toBe('dsh-fleet-subagent-antigravity')
-  expect(Config({})).toMatchObject({ providerName: 'fleet-antigravity', timeoutMs: 900000, isolation: 'workspace-write' })
+  expect(name).toBe('dsh-fishpond-subagent-antigravity')
+  expect(Config({})).toMatchObject({ providerName: 'fishpond-antigravity', timeoutMs: 900000, isolation: 'workspace-write' })
   expect(Config({ isolation: 'empty' }).isolation).toBe('empty')
   expect(() => register({ isolation: 'invalid' as Isolation })).toThrow('isolation')
   const provider = register({})
-  expect(provider.name).toBe('fleet-antigravity')
+  expect(provider.name).toBe('fishpond-antigravity')
   expect(provider.capabilities).toBe(NO_START_CAPABILITIES)
   expect(provider.inheritsParentContext).toBe(false)
   expect(provider.continuable).toBeUndefined()
@@ -35,8 +35,8 @@ it('registers a fresh one-shot provider and the matching tool', () => {
     expect(() => register({ timeoutMs })).toThrow('timeoutMs')
   }
   const patch = readFileSync('cordis.patch.yml', 'utf8')
-  expect(patch.match(/- id: .+/g)).toEqual(['- id: fleet-subagent-antigravity', '- id: tool-fleet-subagent-antigravity'])
-  for (const field of [`name: '${name}'`, "name: '@deepseek-ai/dsh-tool-subagent'", 'provider: fleet-antigravity',
+  expect(patch.match(/- id: .+/g)).toEqual(['- id: fishpond-subagent-antigravity', '- id: tool-fishpond-subagent-antigravity'])
+  for (const field of [`name: '${name}'`, "name: '@deepseek-ai/dsh-tool-subagent'", 'provider: fishpond-antigravity',
     'toolName: subagent_antigravity', 'maxDepth: provider-managed']) expect(patch).toContain(field)
 })
 

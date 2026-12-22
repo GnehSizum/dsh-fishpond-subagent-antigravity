@@ -1,6 +1,6 @@
 {
-  "name": "dsh-fleet-subagent-antigravity",
-  "description": "One-shot Antigravity ACP subagent for DeepSeek Harness in an isolated Fleet bubblewrap sandbox",
+  "name": "dsh-fishpond-subagent-antigravity",
+  "description": "One-shot Antigravity ACP subagent for DeepSeek Harness in an isolated Fishpond bubblewrap sandbox",
   "version": "0.1.0",
   "type": "module",
   "main": "lib/index.js",

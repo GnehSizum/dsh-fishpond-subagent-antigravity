@@ -1,9 +1,9 @@
 - insert:
-    - id: fleet-subagent-antigravity
-      name: 'dsh-fleet-subagent-antigravity'
-    - id: tool-fleet-subagent-antigravity
+    - id: fishpond-subagent-antigravity
+      name: 'dsh-fishpond-subagent-antigravity'
+    - id: tool-fishpond-subagent-antigravity
       name: '@deepseek-ai/dsh-tool-subagent'
       config:
-        provider: fleet-antigravity
+        provider: fishpond-antigravity
         toolName: subagent_antigravity
         maxDepth: provider-managed

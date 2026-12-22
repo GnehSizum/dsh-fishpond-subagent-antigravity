@@ -15,7 +15,7 @@ export function checkTimeout(value = DEFAULT_TIMEOUT_MS) {
   return value
 }
 
-// Same explicit selection as Fleet's discussion-room adapter. Do not choose
+// Same explicit selection as Fishpond's discussion-room adapter. Do not choose
 // another model or infer the active model from the list of available options.
 const models = new Set(['gemini-4-neon-high', 'gemini-4-neon', 'gemini-3.5-flash', 'gemini-3.1-pro'])
 function gemini(raw: unknown) {

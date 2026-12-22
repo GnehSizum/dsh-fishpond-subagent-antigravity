@@ -3,9 +3,9 @@ import { NO_START_CAPABILITIES } from '@deepseek-ai/dsh-subagent'
 import z from '@deepseek-ai/schemastery'
 import { DEFAULT_TIMEOUT_MS, checkTimeout, startAgyRun, type Isolation } from './run.ts'
 
-export const name = 'dsh-fleet-subagent-antigravity'
+export const name = 'dsh-fishpond-subagent-antigravity'
 export const inject = ['subagents']
-const defaultProvider = 'fleet-antigravity'
+const defaultProvider = 'fishpond-antigravity'
 
 export interface Config {
   providerName?: string

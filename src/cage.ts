@@ -43,7 +43,7 @@ const reserved = ['/proc', '/sys', '/dev', '/run', '/bin', '/lib', '/lib64', '/e
 export function checkWorkspace(cwd: string) {
   const home = realpathSync.native(userInfo().homedir)
   const protectedPaths = [...reserved, join(home, '.local/share/keyrings'), join(home, '.local/bin/agy')]
-  if (!isAbsolute(cwd) || cwd === '/' || cwd === home || home.startsWith(cwd + '/') || cwd.startsWith('/tmp/fleet-agy-home-') ||
+  if (!isAbsolute(cwd) || cwd === '/' || cwd === home || home.startsWith(cwd + '/') || cwd.startsWith('/tmp/fishpond-agy-home-') ||
       cwd.split('/').includes('.git') || protectedPaths.some(path =>
         cwd === path || cwd.startsWith(path + '/') || path.startsWith(cwd + '/')) ||
       realpathSync.native(cwd) !== cwd || !lstatSync(cwd).isDirectory()) throw Error('Unsafe workspace')

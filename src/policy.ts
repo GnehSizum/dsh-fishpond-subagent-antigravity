@@ -8,7 +8,7 @@ function record(value: unknown): value is Fields {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-const nested = /(?:^|[_.\s-])(?:swarm|teamwork|workflows?|sub_?agents?|spawn_?agent|fleet_team_start|agent_team|team_agent|collab|collab_tool_call|multi_agent)(?:$|[_.\s-])/i
+const nested = /(?:^|[_.\s-])(?:swarm|teamwork|workflows?|sub_?agents?|spawn_?agent|pond_team_start|agent_team|team_agent|collab|collab_tool_call|multi_agent)(?:$|[_.\s-])/i
 const readers = new Set(['read', 'read_file', 'read_image', 'view_file', 'list_dir', 'list_directory', 'grep', 'glob', 'grep_search', 'find_by_name'])
 const writers = new Set(['write', 'write_file', 'edit', 'edit_file', 'write_to_file', 'replace_file_content',
   'multi_replace_file_content', 'apply_patch', 'str_replace_editor'])

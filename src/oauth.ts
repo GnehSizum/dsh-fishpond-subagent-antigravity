@@ -32,7 +32,7 @@ export async function privateHome(signal: AbortSignal, provider: TokenProvider =
     if (bytes.length > limit || !bytes.some(b => b > 32)) throw Error('Invalid OAuth')
     // secret-tool may append a newline. Keep the credential out of JS strings.
     const token = bytes.at(-1) === 10 ? bytes.subarray(0, -1) : bytes
-    const home = mkdtempSync('/tmp/fleet-agy-home-')
+    const home = mkdtempSync('/tmp/fishpond-agy-home-')
     const cleanup = () => rmSync(home, { recursive: true, force: true, maxRetries: 3 })
     try {
       const dir = join(home, '.gemini/antigravity-cli')

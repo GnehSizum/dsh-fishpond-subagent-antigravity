@@ -24,7 +24,7 @@ vi.mock('node:fs', async importOriginal => {
     accessSync: (path: string, mode: number) => {
       if (path !== '/usr/bin/bwrap') fs.accessSync(path, mode)
     },
-    mkdtempSync: (prefix: string) => fs.mkdtempSync(prefix === '/tmp/fleet-agy-home-'
+    mkdtempSync: (prefix: string) => fs.mkdtempSync(prefix === '/tmp/fishpond-agy-home-'
       ? join(paths.root, 'fake-home-') : prefix),
   }
 })

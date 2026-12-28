@@ -2,11 +2,11 @@
 
 <p align="center"><img src="icon.svg" alt="Fishpond Antigravity subagent logo" width="96" /></p>
 
-<p align="center"><img src="https://img.shields.io/badge/DSH-0.3.0--rc.4-blue?style=flat" alt="DSH" /> <img src="https://img.shields.io/badge/Node.js-24%2B-3c873a?style=flat" alt="Node.js" /> <img src="https://img.shields.io/badge/platform-Linux%20x86__64-0f766e?style=flat" alt="Platform" /> <img src="https://img.shields.io/badge/isolation-bwrap-6b46c1?style=flat" alt="Isolation" /> <img src="https://img.shields.io/badge/license-MIT-green?style=flat" alt="License" /></p>
+<p align="center"><img src="https://img.shields.io/badge/DSH-0.4.0--rc.1-blue?style=flat" alt="DSH" /> <img src="https://img.shields.io/badge/Node.js-24%2B-3c873a?style=flat" alt="Node.js" /> <img src="https://img.shields.io/badge/platform-Linux%20x86__64-0f766e?style=flat" alt="Platform" /> <img src="https://img.shields.io/badge/isolation-bwrap-6b46c1?style=flat" alt="Isolation" /> <img src="https://img.shields.io/badge/license-MIT-green?style=flat" alt="License" /></p>
 
 <p align="center"><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
-A local one-shot Antigravity (Agy) subagent for DSH `0.3.0-rc.4`. It registers provider `fishpond-antigravity` and tool `subagent_antigravity` (`maxDepth: provider-managed`).
+A local one-shot Antigravity (Agy) subagent for DSH `0.4.0-rc.1`. It registers provider `fishpond-antigravity` and tool `subagent_antigravity` (`maxDepth: provider-managed`).
 
 ## Requirements
 

@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
-DSH `0.4.0-rc.1` 的本地一次性 Antigravity（Agy）子智能体。注册 provider `fishpond-antigravity` 和工具 `subagent_antigravity`（`maxDepth: provider-managed`）。
+DSH `0.4.0-rc.2` 的本地一次性 Antigravity（Agy）子智能体。注册 provider `fishpond-antigravity` 和工具 `subagent_antigravity`（`maxDepth: provider-managed`）。
 
 ## 前置条件
 

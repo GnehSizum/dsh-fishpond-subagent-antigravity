@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
-A local one-shot Antigravity (Agy) subagent for DSH `0.4.0-rc.1`. It registers provider `fishpond-antigravity` and tool `subagent_antigravity` (`maxDepth: provider-managed`).
+A local one-shot Antigravity (Agy) subagent for DSH `0.4.0-rc.2`. It registers provider `fishpond-antigravity` and tool `subagent_antigravity` (`maxDepth: provider-managed`).
 
 ## Requirements
 

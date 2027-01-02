@@ -183,7 +183,7 @@ async function transport(child: ChildProcess, home: Home, backend: AcpTransport[
   return { backend, cwd, input: child.stdin!, output: child.stdout!, closed, kill }
 }
 
-function launchSeatbelt(binary: string, fd: number, home: Home, workspace?: string) {
+export function seatbeltCommand(binary: string, fd: number, home: Home, workspace?: string) {
   // Seatbelt uses path rules, not fd mounts. Check again after OAuth.
   const pinned = fstatSync(fd)
   const current = lstatSync(binary)
@@ -193,13 +193,18 @@ function launchSeatbelt(binary: string, fd: number, home: Home, workspace?: stri
   checkAgy(current)
   const gitdir = workspace && seatbeltWorkspace(workspace)
   const cwd = workspace ?? join(home.root, 'review')
-  const child = spawn(sandboxExec, seatbeltArgs(binary, home.root, workspace, gitdir), {
-    cwd, detached: true, stdio: ['pipe', 'pipe', 'ignore'],
+  return {
+    cwd, args: seatbeltArgs(binary, home.root, workspace, gitdir),
     env: {
       HOME: home.home, TMPDIR: join(home.root, 'tmp'), ANTIGRAVITY_APP_DATA_DIR: join(home.root, 'data'),
       AGY_CLI_DISABLE_AUTO_UPDATE: '1', ...(workspace ? { PATH: '/bin' } : {}),
     },
-  })
+  }
+}
+
+export function launchSeatbelt(binary: string, fd: number, home: Home, workspace?: string) {
+  const { args, cwd, env } = seatbeltCommand(binary, fd, home, workspace)
+  const child = spawn(sandboxExec, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'ignore'] })
   return transport(child, home, 'seatbelt', cwd)
 }
 

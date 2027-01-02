@@ -23,7 +23,17 @@ npm run check   # typecheck、测试、构建 -> lib/index.js
 
 通过 DSH 插件管理器添加构建目录，或执行 `dsh plugin --profile <名称> add <插件目录绝对路径>`。测试使用合成凭据和模拟 ACP，不读取真实凭据，无需登录。macOS 集成测试会运行真实 `sandbox-exec` 和本机回环监听器，需在允许加载 profile 的环境中执行。Linux 专属的 bwrap 测试使用模拟进程。
 
-在受信任的 macOS 宿主上，`node tests/seatbelt-live.ts` 仅检查 Seatbelt、Agy 1.6.7 和本机回环，不访问 Keychain。仅在明确授权后执行一次 `node tests/seatbelt-live.ts --live`。它会重新预检，通过后尝试读取一次指定的 Keychain 条目，在空笼中请求固定短回复，只输出阶段、读取尝试次数和清理状态。若次数为 1，同一授权下不得重试。验证不会自动开放插件入口。 2027-01-02 在 macOS 27.3.1 arm64、Agy 1.6.7 上的一次授权 `--live` 尝试用掉了唯一一次 Keychain 读取（`keychainAttempts: 1`），通过 `initialize` 但在 `session/new` 失败（`stage: session/rpc`），私有目录已清理（`cleaned: true`），未开放插件入口；同一授权下不得重试。
+### macOS OAuth 手动验证
+
+在受信任的宿主上运行 `node tests/seatbelt-live.ts`，仅检查 Seatbelt、Agy 1.6.7 和本机回环，不访问 Keychain。即使验证成功，**macOS provider 仍保持关闭**。
+
+仅在用户重新明确授权后执行一次 `node tests/seatbelt-live.ts --live`。预检通过后，宿主尝试读取一次指定的 Keychain 条目，若有 go-keyring 封装则解码，再写入私有 HOME。只要 `keychainAttempts` 为 1，该次授权即已用尽，不得重试。
+
+1. 先在 Seatbelt 空笼中运行 `agy login --status`，子进程无权访问 Keychain。合成验证表明，Agy 1.6.7 需要 `antigravity-oauth-token` 使用其自定义 JSON 格式。纯文本对应 `parse-error`，`{}` 对应 `not-signed-in`，标准 OAuth2 JSON 对应 `unrecognized-format`。启动失败、超时或无法识别的输出归为 `startup-error`。
+2. 仅当 `loginStatus: signed-in` 时，才在相同限制和同一私有 HOME 下执行固定的 ACP 短回复测试。其余结果均停在 `stage: login-status`。登录状态通过仍无法确认远端认证或 TLS 成功。
+3. 查看 `stage`、`loginStatus`、`keychainAttempts` 和 `cleaned`（私有目录是否已删除，HOME 尚未建好时为 `null`）。RPC 失败还可报告整数 `rpcCode` 和完全匹配白名单的 `rpcMessage` 值 `Authentication required`。不打印原始输出、凭据或 prompt。
+
+2027-01-02 在 macOS 27.3.1 arm64、Agy 1.6.7 上的上一次授权尝试用掉了唯一一次读取（`keychainAttempts: 1`），通过 `initialize` 后在 `session/new` 失败（`stage: session/rpc`），私有目录已清理（`cleaned: true`）。当时尚无登录状态检查，失败原因未确定。该次授权已用尽。
 
 ## 配置
 

@@ -23,7 +23,17 @@ npm run check   # typecheck, tests, build -> lib/index.js
 
 Add the built directory with the DSH plugin manager or `dsh plugin --profile <name> add <absolute-plugin-path>`. Tests use synthetic credentials and fake ACP. On macOS they run real `sandbox-exec` processes and a loopback listener. Run them outside any parent sandbox that forbids applying a profile. No test needs a login or reads real credentials. Linux-only bwrap tests use mocks.
 
-For manual verification on a trusted macOS host, `node tests/seatbelt-live.ts` checks Seatbelt, Agy 1.6.7 and loopback without accessing Keychain. Only with explicit authorization, run `node tests/seatbelt-live.ts --live` once. It repeats preflight, attempts one Keychain lookup and requests a fixed short reply in an empty session. It prints only the stage, lookup count and cleanup status. If the count is 1, do not retry under the same authorization. This check does not enable the provider. On 2027-01-02, a single authorized `--live` attempt on macOS 27.3.1 arm64 with Agy 1.6.7 used its one Keychain lookup (`keychainAttempts: 1`), passed `initialize` but failed at `session/new` (`stage: session/rpc`), cleaned the private tree (`cleaned: true`) and did not enable the provider. Do not retry under the same authorization.
+### Manual macOS OAuth check
+
+On a trusted host, run `node tests/seatbelt-live.ts` to check Seatbelt, Agy 1.6.7 and loopback without accessing Keychain. **The macOS provider stays disabled**, even if the check succeeds.
+
+Only with fresh, explicit user authorization, run `node tests/seatbelt-live.ts --live` once. After preflight the host attempts one Keychain lookup, decodes the go-keyring envelope if present and writes the credential to a private HOME. If `keychainAttempts` is 1, the authorization is spent. Do not retry.
+
+1. Agy runs `login --status` in an empty Seatbelt cage. The child cannot access Keychain. Synthetic checks show that Agy 1.6.7 expects its own JSON format in `antigravity-oauth-token`. Plain text gives `parse-error`, `{}` gives `not-signed-in` and standard OAuth2 JSON gives `unrecognized-format`. Launch failures, timeouts and unknown output give `startup-error`.
+2. Only `loginStatus: signed-in` allows the fixed short ACP prompt under the same restrictions and private HOME. All other results stop at `stage: login-status`. A positive status alone does not establish remote authentication or TLS success.
+3. Check `stage`, `loginStatus`, `keychainAttempts` and `cleaned` (private tree removed, or `null` before HOME setup completes). RPC failures may also include an integer `rpcCode` and the exact allowlisted `rpcMessage` `Authentication required`. Raw output, credentials and prompt text are never printed.
+
+On 2027-01-02, the previous authorized attempt on macOS 27.3.1 arm64 with Agy 1.6.7 used its one lookup (`keychainAttempts: 1`), passed `initialize`, failed at `session/new` (`stage: session/rpc`) and removed the private tree (`cleaned: true`). It predates the login check and did not establish the cause. That authorization has expired.
 
 ## Configuration
 

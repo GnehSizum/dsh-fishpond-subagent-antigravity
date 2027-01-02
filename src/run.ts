@@ -38,6 +38,7 @@ type Launcher = (signal: AbortSignal, workspace?: string) => Promise<AcpTranspor
 export async function startAgyRun(
   request: ResolvedSubagentStartRequest, timeoutMs = DEFAULT_TIMEOUT_MS,
   launch: Launcher = (signal, cwd) => spawnCagedAgy(signal, undefined, cwd), isolation: Isolation = 'workspace-write',
+  onRpcError?: (code: number | undefined, message: 'Authentication required' | undefined) => void,
 ): Promise<SubagentRun> {
   const { signal, prompt } = request
   const workspace = isolation === 'workspace-write' ? request.cwd : undefined
@@ -99,7 +100,13 @@ export async function startAgyRun(
   function event(line: string) {
     const frame = JSON.parse(line)
     if (frame?.jsonrpc !== '2.0' || stage === 'close') return stop('protocol')
-    if ('error' in frame) return stop('rpc')
+    if ('error' in frame) {
+      stop('rpc')
+      // Only the manual check opts in. Keep server text and data out of diagnostics.
+      onRpcError?.(Number.isSafeInteger(frame.error?.code) ? frame.error.code : undefined,
+        frame.error?.message === 'Authentication required' ? 'Authentication required' : undefined)
+      return
+    }
     const { result, params } = frame
     const permission = frame.method === 'session/request_permission'
     const update = permission ? undefined : params?.update

@@ -1,13 +1,29 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import {
-  accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync,
+  accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync, type Stats,
 } from 'node:fs'
 import { userInfo } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { privateHome, type TokenProvider } from './oauth.ts'
+import { probeSeatbelt, sandboxExec, seatbeltArgs, seatbeltWorkspace } from './seatbelt.ts'
+
+export type Backend = 'auto' | 'bwrap' | 'seatbelt'
+export class CageError extends Error {}
+
+export function resolveBackend(requested: Backend, platform = process.platform, arch = process.arch) {
+  const actual = platform === 'linux' ? 'bwrap' : platform === 'darwin' ? 'seatbelt' : undefined
+  if (!actual) throw new CageError('Unsupported sandbox platform')
+  if (requested !== 'auto' && requested !== actual) {
+    throw new CageError(actual === 'bwrap' ? 'Linux requires bwrap' : 'macOS requires Seatbelt')
+  }
+  if (arch !== 'x64' && !(platform === 'darwin' && arch === 'arm64')) throw new CageError('Unsupported sandbox architecture')
+  return actual
+}
 
 export interface AcpTransport {
+  backend: Exclude<Backend, 'auto'>
+  cwd: string
   input: Writable
   output: Readable
   /** Resolves after close and HOME removal. Only a clean exit returns true. */
@@ -22,14 +38,17 @@ export const cageEnv = {
   DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/no-bus', AGY_CLI_DISABLE_AUTO_UPDATE: '1',
 }
 
+function checkAgy(stat: Stats) {
+  if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1 ||
+      stat.size === 0 || (stat.mode & 0o7122) !== 0o100) throw Error('Unsafe binary')
+}
+
 export function openAgy(path: string) {
   if (realpathSync(path) !== path) throw Error('Unsafe binary path')
   accessSync(path, constants.R_OK | constants.X_OK)
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
-    const stat = fstatSync(fd)
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1 ||
-        stat.size === 0 || (stat.mode & 0o7122) !== 0o100) throw Error('Unsafe binary')
+    checkAgy(fstatSync(fd))
     return fd
   } catch (error) {
     closeSync(fd)
@@ -116,12 +135,9 @@ function socketFilter() {
   return filter
 }
 
-async function launch(files: number[], home: Awaited<ReturnType<typeof privateHome>>, workspace?: string): Promise<AcpTransport> {
-  const hasGit = workspace !== undefined && pinWorkspace(workspace, files)
-  const child = spawn(bwrap, cageArgs(workspace, hasGit), {
-    cwd: '/', detached: true, env: workspace ? { ...cageEnv, PATH: '/bin' } : cageEnv,
-    stdio: ['pipe', 'pipe', 'ignore', 'pipe', ...files],
-  })
+type Home = Awaited<ReturnType<typeof privateHome>>
+
+async function transport(child: ChildProcess, home: Home, backend: AcpTransport['backend'], cwd: string): Promise<AcpTransport> {
   // On asynchronous spawn failure Node may return no stdio handles.
   // Observe its error and close before rolling back the pinned HOME.
   if (child.pid === undefined) {
@@ -129,7 +145,7 @@ async function launch(files: number[], home: Awaited<ReturnType<typeof privateHo
       child.once('error', () => {})
       child.once('close', () => resolve())
     })
-    throw Error('Cage unavailable')
+    throw new CageError(backend === 'seatbelt' ? 'Seatbelt startup failed' : 'Cage unavailable')
   }
   let failed = false
   let killed = false
@@ -146,7 +162,7 @@ async function launch(files: number[], home: Awaited<ReturnType<typeof privateHo
     }
   }
 
-  const filter = child.stdio[3] as Writable
+  const filter = child.stdio?.[3] as Writable | undefined
   const fail = () => {
     failed = true
     kill()
@@ -154,33 +170,89 @@ async function launch(files: number[], home: Awaited<ReturnType<typeof privateHo
   const closed = new Promise<boolean>(resolve => {
     child.once('exit', kill)
     child.on('error', fail)
-    filter.on('error', fail)
+    filter?.on('error', fail)
     child.once('close', code => {
       child.off('exit', kill)
       child.off('error', fail)
-      filter.off('error', fail)
+      filter?.off('error', fail)
       try { home.cleanup() } catch { failed = true }
       resolve(code === 0 && !failed)
     })
   })
-  try { filter.end(socketFilter()) } catch { fail() }
-  return { input: child.stdin!, output: child.stdout!, closed, kill }
+  try { filter?.end(socketFilter()) } catch { fail() }
+  return { backend, cwd, input: child.stdin!, output: child.stdout!, closed, kill }
 }
 
-export async function spawnCagedAgy(signal: AbortSignal, provider?: TokenProvider, workspace?: string): Promise<AcpTransport> {
-  if (process.platform !== 'linux' || process.arch !== 'x64' || !lstatSync(bwrap).isFile()) {
-    throw Error('Cage unavailable')
+function launchSeatbelt(binary: string, fd: number, home: Home, workspace?: string) {
+  // Seatbelt uses path rules, not fd mounts. Check again after OAuth.
+  const pinned = fstatSync(fd)
+  const current = lstatSync(binary)
+  if (current.dev !== pinned.dev || current.ino !== pinned.ino || realpathSync.native(binary) !== binary) {
+    throw new CageError('Seatbelt agy binary changed')
   }
-  accessSync(bwrap, constants.X_OK)
-  const files = [openAgy(join(userInfo().homedir, '.local/bin/agy'))]
-  let home: Awaited<ReturnType<typeof privateHome>> | undefined
+  checkAgy(current)
+  const gitdir = workspace && seatbeltWorkspace(workspace)
+  const cwd = workspace ?? join(home.root, 'review')
+  const child = spawn(sandboxExec, seatbeltArgs(binary, home.root, workspace, gitdir), {
+    cwd, detached: true, stdio: ['pipe', 'pipe', 'ignore'],
+    env: {
+      HOME: home.home, TMPDIR: join(home.root, 'tmp'), ANTIGRAVITY_APP_DATA_DIR: join(home.root, 'data'),
+      AGY_CLI_DISABLE_AUTO_UPDATE: '1', ...(workspace ? { PATH: '/bin' } : {}),
+    },
+  })
+  return transport(child, home, 'seatbelt', cwd)
+}
+
+function launchBwrap(files: number[], home: Home, workspace?: string) {
+  const hasGit = workspace !== undefined && pinWorkspace(workspace, files)
+  const child = spawn(bwrap, cageArgs(workspace, hasGit), {
+    cwd: '/', detached: true, env: workspace ? { ...cageEnv, PATH: '/bin' } : cageEnv,
+    stdio: ['pipe', 'pipe', 'ignore', 'pipe', ...files],
+  })
+  return transport(child, home, 'bwrap', workspace ?? cageCwd)
+}
+
+export async function spawnCagedAgy(
+  signal: AbortSignal, provider?: TokenProvider, workspace?: string, requested: Backend = 'auto',
+): Promise<AcpTransport> {
+  signal.throwIfAborted()
+  const backend = resolveBackend(requested)
+  const binary = join(userInfo().homedir, '.local/bin/agy')
+  const files: number[] = []
+  let home: Home | undefined
+  let detail = 'Unsafe or missing agy executable'
   try {
     let pending: Promise<AcpTransport>
     try {
+      files.push(openAgy(binary))
+      if (backend === 'seatbelt') {
+        try {
+          await probeSeatbelt(signal, binary)
+        } catch (error) {
+          // Report a denied profile application without forwarding process output.
+          const stderr = (error as { stderr?: unknown })?.stderr
+          if (typeof stderr === 'string' && stderr.includes('sandbox_apply: Operation not permitted')) {
+            throw new CageError('Seatbelt unavailable: current environment denied sandbox_apply')
+          }
+          throw new CageError('Seatbelt profile or agy version probe failed')
+        }
+        detail = 'Unsafe Seatbelt workspace or git metadata'
+        if (workspace !== undefined) seatbeltWorkspace(workspace)
+        // Keep the public provider closed until private-HOME authentication is proven.
+        if (!provider) throw new CageError('Seatbelt unavailable: private HOME OAuth is unverified')
+      } else {
+        if (!lstatSync(bwrap).isFile()) throw new CageError('Cage unavailable')
+        accessSync(bwrap, constants.X_OK)
+        if (workspace !== undefined) checkWorkspace(workspace)
+      }
+      detail = 'Private HOME or OAuth unavailable'
       home = await privateHome(signal, provider)
       files.push(home.fd)
       signal.throwIfAborted()
-      pending = launch(files, home, workspace)
+      detail = 'Seatbelt startup failed'
+      pending = backend === 'seatbelt'
+        ? launchSeatbelt(binary, files[0], home, workspace)
+        : launchBwrap(files, home, workspace)
     } finally {
       // spawn duplicates the descriptors synchronously, even if it later emits error.
       for (const fd of files) closeSync(fd)
@@ -188,6 +260,7 @@ export async function spawnCagedAgy(signal: AbortSignal, provider?: TokenProvide
     return await pending
   } catch (error) {
     home?.cleanup()
+    if (backend === 'seatbelt' && !(error instanceof CageError)) throw new CageError(detail)
     throw error
   }
 }

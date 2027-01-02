@@ -24,7 +24,7 @@ function safePath(root: string, base: string, path: unknown, write: boolean): pa
   const target = resolve(base, path)
   if (target !== root && !target.startsWith(root + '/')) return false
   const parts = relative(root, target).split('/')
-  if (write && (target === root || parts.includes('.git'))) return false
+  if (write && (target === root || parts.some(part => part.toLowerCase() === '.git'))) return false
   let current = root
   try {
     for (const part of parts) {

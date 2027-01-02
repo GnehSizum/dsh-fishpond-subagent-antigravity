@@ -6,7 +6,7 @@ import {
 } from '@deepseek-ai/dsh-subagent'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { toolDecision, permissionOutcome } from './policy.ts'
-import { cageCwd, checkWorkspace, spawnCagedAgy, type AcpTransport } from './cage.ts'
+import { CageError, spawnCagedAgy, type AcpTransport } from './cage.ts'
 
 export const DEFAULT_TIMEOUT_MS = 900_000
 
@@ -45,7 +45,6 @@ export async function startAgyRun(
   try {
     checkTimeout(timeoutMs)
     assertUsableCwd('Antigravity', 'cwd', request.cwd)
-    if (workspace !== undefined) checkWorkspace(workspace)
     if (!Array.isArray(prompt) || !prompt.length) throw Error()
     const parts: string[] = []
     for (const block of prompt) {
@@ -71,9 +70,10 @@ export async function startAgyRun(
   let transport: AcpTransport
   try {
     transport = await launch(controller.signal, workspace)
-  } catch {
+  } catch (error) {
     release()
-    throw Error(diagnostic('cage', controller.signal.reason ?? 'process'))
+    const detail = !controller.signal.aborted && error instanceof CageError ? ' ' + error.message : ''
+    throw Error(diagnostic('cage', controller.signal.reason ?? 'process') + detail)
   }
   const { input, output, closed } = transport
   const ready = Promise.withResolvers<void>()
@@ -115,7 +115,7 @@ export async function startAgyRun(
       if (stage === 'initialize') {
         if (result.protocolVersion !== 1 || result.agentInfo?.name !== 'Antigravity ACP Server') return stop('protocol')
         stage = 'session'
-        return send({ id: 2, method: 'session/new', params: { cwd: workspace ?? cageCwd, mcpServers: [] } })
+        return send({ id: 2, method: 'session/new', params: { cwd: transport.cwd, mcpServers: [] } })
       }
       if (stage === 'session') {
         sessionId = result.sessionId
@@ -186,7 +186,8 @@ export async function startAgyRun(
       if (stage !== 'close' || pending || decoder.decode()) failure ??= 'protocol'
     } catch { failure ??= 'protocol' }
     if (failure) {
-      const detail = diagnostic(stage, failure)
+      const startup = stage === 'initialize' && failure === 'process' && transport.backend === 'seatbelt'
+      const detail = diagnostic(stage, failure) + (startup ? ' Seatbelt profile or agy acp startup failed' : '')
       ready.reject(Error(detail))
       return { output: [], stopReason: failure === 'cancelled' ? 'aborted' : 'error', diagnostic: detail }
     }

@@ -8,6 +8,7 @@ import {
 } from '@deepseek-ai/dsh-subagent'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { apply, Config, name } from '../src/index.ts'
+import { resolveBackend, type Backend } from '../src/cage.ts'
 import { startAgyRun, type Isolation } from '../src/run.ts'
 
 function register(config: Config) {
@@ -20,7 +21,9 @@ function register(config: Config) {
 
 it('registers a fresh one-shot provider and the matching tool', () => {
   expect(name).toBe('dsh-fishpond-subagent-antigravity')
-  expect(Config({})).toMatchObject({ providerName: 'fishpond-antigravity', timeoutMs: 900000, isolation: 'workspace-write' })
+  expect(Config({})).toMatchObject({ providerName: 'fishpond-antigravity', timeoutMs: 900000, isolation: 'workspace-write', backend: 'auto' })
+  expect(Config({ backend: 'seatbelt', isolation: 'empty' })).toMatchObject({ backend: 'seatbelt', isolation: 'empty' })
+  expect(() => register({ backend: 'host' as Backend })).toThrow('backend')
   expect(Config({ isolation: 'empty' }).isolation).toBe('empty')
   expect(() => register({ isolation: 'invalid' as Isolation })).toThrow('isolation')
   const provider = register({})
@@ -38,6 +41,17 @@ it('registers a fresh one-shot provider and the matching tool', () => {
   expect(patch.match(/- id: .+/g)).toEqual(['- id: fishpond-subagent-antigravity', '- id: tool-fishpond-subagent-antigravity'])
   for (const field of [`name: '${name}'`, "name: '@deepseek-ai/dsh-tool-subagent'", 'provider: fishpond-antigravity',
     'toolName: subagent_antigravity', 'maxDepth: provider-managed']) expect(patch).toContain(field)
+})
+
+it('resolves only compatible platforms and never falls back to the host', () => {
+  expect(resolveBackend('auto', 'linux', 'x64')).toBe('bwrap')
+  expect(resolveBackend('auto', 'darwin', 'arm64')).toBe('seatbelt')
+  expect(resolveBackend('seatbelt', 'darwin', 'x64')).toBe('seatbelt')
+  expect(resolveBackend('bwrap', 'linux', 'x64')).toBe('bwrap')
+  expect(() => resolveBackend('auto', 'win32', 'x64')).toThrow('platform')
+  expect(() => resolveBackend('auto', 'linux', 'arm64')).toThrow('architecture')
+  expect(() => resolveBackend('seatbelt', 'linux', 'x64')).toThrow('Linux requires bwrap')
+  expect(() => resolveBackend('bwrap', 'darwin', 'arm64')).toThrow('macOS requires Seatbelt')
 })
 
 const hello = { id: 1, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server' } } }
@@ -67,7 +81,9 @@ function fixture(replies: object[] = [hello, session], autoClose = true) {
   const frames: object[] = []
   const closed = Promise.withResolvers<boolean>()
   const kill = vi.fn(() => { if (autoClose) closed.resolve(false) })
-  const launch = vi.fn(async () => ({ input, output, kill, closed: closed.promise }))
+  const launch = vi.fn(async (_signal: AbortSignal, workspace?: string) => ({
+    backend: 'seatbelt' as const, cwd: workspace ?? '/private/fake/empty', input, output, kill, closed: closed.promise,
+  }))
   const start = (timeoutMs = 5000, isolation?: Isolation) => startAgyRun(request, timeoutMs, launch, isolation)
   function send(frame: object) {
     output.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n')
@@ -92,7 +108,7 @@ it('sends only text to a new empty session, ignores metadata and thoughts, and d
   const run = await f.start(undefined, 'empty')
   expect(f.frames).toEqual([
     { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } },
-    { jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/tmp/review', mcpServers: [] } },
+    { jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/private/fake/empty', mcpServers: [] } },
     { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId: 's', prompt: [{ type: 'text', text: 'context\ntask' }] } },
   ])
   for (const kind of ['available_commands_update', 'usage_update', 'session_info_update', 'agent_thought_chunk']) {
@@ -270,6 +286,9 @@ it.each([
   ['relative escape', write('../other/file'), 'no'],
   ['git', write('.git/config'), 'no'],
   ['git file', write('.git'), 'no'],
+  ['git case', write('.GIT/config'), 'no'],
+  ['mixed git case', write('nested/.GiT'), 'no'],
+  ['read git', { name: 'read_file', args: { path: '.GiT/HEAD' } }, 'yes'],
   ['link', write('outside/file'), 'no'],
   ['dangling', write('dangling'), 'no'],
   ['hidden target', { ...write('file'), rawInput: { TargetFile: '/tmp/file' } }, 'no'],
@@ -284,6 +303,7 @@ it.each([
   ['compound', command('ls && touch file'), 'no'],
   ['shell write', command('mkdir -p /tmp/private'), 'no'],
   ['shell git', command('touch .git/index'), 'no'],
+  ['shell git case', command('touch .Git/index'), 'no'],
   ['shell cwd', { name: 'shell', args: { cmd: 'pwd', Cwd: '/tmp' } }, 'no'],
 ] as const)('selects a one-time permission for %s', async (_, call, optionId) => {
   const f = fixture()
@@ -316,6 +336,7 @@ it.each([
   notification({ locations: [{ path: '/tmp/private' }] }, 'tool_call_update'),
   notification({ locations: [{ path: '.git/index' }] }, 'tool_call_update'),
   notification({ content: [{ type: 'diff', path: '/tmp/private' }] }, 'tool_call_update'),
+  notification({ content: [{ type: 'diff', path: '.GIT/config' }] }, 'tool_call_update'),
   notification(command('cp private /tmp/outside')),
   notification(command('sudo private')),
   notification(write('file'), 'tool_call', 'other'),

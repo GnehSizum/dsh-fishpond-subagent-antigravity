@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cageArgs, cageEnv, checkWorkspace, openAgy, spawnCagedAgy } from '../src/cage.ts'
-import { privateHome } from '../src/oauth.ts'
+import { keychainToken, privateHome } from '../src/oauth.ts'
 
 const paths = vi.hoisted(() => ({ root: '', available: true, mounts: '' }))
 vi.mock('node:child_process', () => ({ execFile: vi.fn(), spawn: vi.fn() }))
@@ -24,11 +24,12 @@ vi.mock('node:fs', async importOriginal => {
     accessSync: (path: string, mode: number) => {
       if (path !== '/usr/bin/bwrap') fs.accessSync(path, mode)
     },
-    mkdtempSync: (prefix: string) => fs.mkdtempSync(prefix === '/tmp/fishpond-agy-home-'
+    mkdtempSync: (prefix: string) => fs.mkdtempSync(prefix === '/tmp/fishpond-agy-home-' || prefix === '/private/tmp/fishpond-agy-'
       ? join(paths.root, 'fake-home-') : prefix),
   }
 })
 
+const bwrapTest = it.skipIf(process.platform !== 'linux' || process.arch !== 'x64')
 const signal = new AbortController().signal
 let binary: string
 
@@ -51,14 +52,14 @@ afterEach(() => {
 it('copies only a fake token into a fresh private HOME and erases the input', async () => {
   const bytes = Buffer.from('fixture\n')
   const home = await privateHome(signal, () => bytes)
-  const dir = readlinkSync('/proc/self/fd/' + home.fd)
+  const dir = process.platform === 'linux' ? readlinkSync('/proc/self/fd/' + home.fd) : home.home
   try {
     expect(bytes.every(b => b === 0)).toBe(true)
     expect(fstatSync(home.fd).mode & 0o777).toBe(0o700)
     expect(readdirSync(dir)).toEqual(['.gemini'])
     const file = join(dir, '.gemini/antigravity-cli/antigravity-oauth-token')
     expect(statSync(file).mode & 0o777).toBe(0o600)
-    expect(readFileSync(file, 'utf8')).toBe('fixture')
+    expect(readFileSync(file).equals(Buffer.from('fixture'))).toBe(true)
   } finally {
     closeSync(home.fd)
     home.cleanup()
@@ -68,14 +69,69 @@ it('copies only a fake token into a fresh private HOME and erases the input', as
 
 it('refuses missing, oversized and blank tokens before spawn', async () => {
   for (const bytes of [Buffer.alloc(0), Buffer.alloc(65537, 65), Buffer.from(' \n')]) {
-    await expect(spawnCagedAgy(signal, () => bytes)).rejects.toThrow()
+    const start = process.platform === 'linux' ? spawnCagedAgy : privateHome
+    await expect(start(signal, () => bytes)).rejects.toThrow()
     expect(bytes.every(b => b === 0)).toBe(true)
   }
   expect(readdirSync(paths.root)).toEqual(['.local'])
   expect(spawn).not.toHaveBeenCalled()
 })
 
-it('checks bwrap and pinned executable before accessing OAuth', async () => {
+it('clears the provider buffer on cancellation before creating a HOME', async () => {
+  const controller = new AbortController()
+  const bytes = Buffer.from('fixture')
+  const pending = privateHome(controller.signal, async () => bytes)
+  controller.abort()
+  await expect(pending).rejects.toThrow()
+  expect(bytes.every(b => b === 0)).toBe(true)
+  expect(readdirSync(paths.root)).toEqual(['.local'])
+})
+
+it.skipIf(process.platform !== 'darwin')('reports denied sandbox_apply before OAuth without forwarding stderr', async () => {
+  const provider = vi.fn(() => Buffer.from('fixture'))
+  const pending = spawnCagedAgy(signal, provider, undefined, 'seatbelt')
+  const [command, args, , callback] = vi.mocked(execFile).mock.calls[0]
+  expect(command).toBe('/usr/bin/sandbox-exec')
+  expect(args?.at(-1)).toBe('/usr/bin/true')
+  vi.mocked(execFile).mockClear()
+  const finish = callback as unknown as (error: Error) => void
+  finish(Object.assign(Error('private'), { stderr: 'sandbox-exec: sandbox_apply: Operation not permitted\nprivate' }))
+  await expect(pending).rejects.toThrow(/^Seatbelt unavailable: current environment denied sandbox_apply$/)
+  expect(provider).not.toHaveBeenCalled()
+  expect(spawn).not.toHaveBeenCalled()
+  expect(readdirSync(paths.root)).toEqual(['.local'])
+})
+
+it.skipIf(process.platform !== 'darwin').each(['encoded', 'plain', 'failure', 'invalid'])(
+  'handles a mocked host Keychain response (%s) and clears it', async kind => {
+    const bytes = kind === 'encoded' ? Buffer.from('go-keyring-base64:' + Buffer.from('fixture').toString('base64') + '\n')
+      : kind === 'invalid' ? Buffer.from('go-keyring-base64:!') : Buffer.from('fixture\n')
+    const pending = privateHome(signal, keychainToken)
+    const [command, args, options, callback] = vi.mocked(execFile).mock.calls[0]
+    expect(command).toBe('/usr/bin/security')
+    expect(args).toEqual(['find-generic-password', '-s', 'gemini', '-a', 'antigravity-unified', '-w'])
+    expect(options).toMatchObject({ cwd: '/', env: {}, encoding: 'buffer' })
+    vi.mocked(execFile).mockClear()
+    const finish = callback as unknown as (error: Error | null, stdout: Buffer) => void
+    finish(kind === 'failure' ? Error('private') : null, bytes)
+    if (kind === 'failure' || kind === 'invalid') {
+      await expect(pending).rejects.toThrow(/^(OAuth unavailable|Invalid OAuth)$/)
+    } else {
+      const home = await pending
+      try {
+        const file = join(home.home, '.gemini/antigravity-cli/antigravity-oauth-token')
+        expect(readFileSync(file).equals(Buffer.from('fixture'))).toBe(true)
+      } finally {
+        closeSync(home.fd)
+        home.cleanup()
+      }
+    }
+    expect(bytes.every(b => b === 0)).toBe(true)
+    expect(readdirSync(paths.root)).toEqual(['.local'])
+  },
+)
+
+bwrapTest('checks bwrap and pinned executable before accessing OAuth', async () => {
   const provider = vi.fn(() => Buffer.from('fixture'))
   paths.available = false
   await expect(spawnCagedAgy(signal, provider)).rejects.toThrow()
@@ -94,7 +150,7 @@ it('checks bwrap and pinned executable before accessing OAuth', async () => {
   expect(spawn).not.toHaveBeenCalled()
 })
 
-it('binds only pinned files and runtime libraries, drops the host environment and cleans up on close', async () => {
+bwrapTest('binds only pinned files and runtime libraries, drops the host environment and cleans up on close', async () => {
   const filter = new PassThrough()
   const child = Object.assign(new EventEmitter(), {
     pid: 12345, stdin: new PassThrough(), stdout: new PassThrough(), stdio: [null, null, null, filter],
@@ -102,6 +158,7 @@ it('binds only pinned files and runtime libraries, drops the host environment an
   const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
   vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess)
   const transport = await spawnCagedAgy(signal, () => Buffer.from('fixture'))
+  expect(transport).toMatchObject({ backend: 'bwrap', cwd: '/tmp/review' })
   const args = cageArgs()
   expect(spawn).toHaveBeenCalledWith('/usr/bin/bwrap', args, {
     cwd: '/', detached: true,
@@ -141,7 +198,7 @@ it('binds only pinned files and runtime libraries, drops the host environment an
   expect(readdirSync(paths.root)).toEqual(['.local'])
 })
 
-it('rolls back the private HOME and both descriptors when spawn throws', async () => {
+bwrapTest('rolls back the private HOME and both descriptors when spawn throws', async () => {
   vi.mocked(spawn).mockImplementationOnce(() => { throw Error('fixture') })
   await expect(spawnCagedAgy(signal, () => Buffer.from('fixture'))).rejects.toThrow('fixture')
   const options = vi.mocked(spawn).mock.calls[0][2]!
@@ -149,7 +206,7 @@ it('rolls back the private HOME and both descriptors when spawn throws', async (
   expect(readdirSync(paths.root)).toEqual(['.local'])
 })
 
-it('waits for close after an asynchronous spawn failure without stdio', async () => {
+bwrapTest('waits for close after an asynchronous spawn failure without stdio', async () => {
   const child = new EventEmitter()
   vi.mocked(spawn).mockReturnValueOnce(child as ChildProcess)
   const pending = spawnCagedAgy(signal, () => Buffer.from('fixture'))
@@ -161,7 +218,7 @@ it('waits for close after an asynchronous spawn failure without stdio', async ()
   expect(readdirSync(paths.root)).toEqual(['.local'])
 })
 
-it('does not spawn if the request is cancelled while retrieving OAuth', async () => {
+bwrapTest('does not spawn if the request is cancelled while retrieving OAuth', async () => {
   const controller = new AbortController()
   const bytes = Buffer.from('fixture')
   const pending = spawnCagedAgy(controller.signal, async () => bytes)
@@ -172,7 +229,7 @@ it('does not spawn if the request is cancelled while retrieving OAuth', async ()
   expect(readdirSync(paths.root)).toEqual(['.local'])
 })
 
-it('requires canonical directories and rejects home, runtime conflicts and escaped nested mount points', () => {
+bwrapTest('requires canonical directories and rejects home, runtime conflicts and escaped nested mount points', () => {
   const cwd = join(paths.root, 'repo space')
   mkdirSync(cwd)
   symlinkSync(cwd, join(paths.root, 'alias'))
@@ -186,7 +243,7 @@ it('requires canonical directories and rejects home, runtime conflicts and escap
   expect(() => checkWorkspace(cwd)).toThrow('Nested mount')
 })
 
-it.each(['file', 'directory', 'absent'])('pins the workspace with .git %s and closes all inherited fds', async kind => {
+bwrapTest.each(['file', 'directory', 'absent'])('pins the workspace with .git %s and closes all inherited fds', async kind => {
   const cwd = join(paths.root, 'repo')
   mkdirSync(cwd)
   const git = join(cwd, '.git')
@@ -219,7 +276,7 @@ it.each(['file', 'directory', 'absent'])('pins the workspace with .git %s and cl
   expect(existsSync(home)).toBe(false)
 })
 
-it('refuses a redirected .git and rolls back HOME without spawning', async () => {
+bwrapTest('refuses a redirected .git and rolls back HOME without spawning', async () => {
   const cwd = join(paths.root, 'repo')
   mkdirSync(cwd)
   symlinkSync('/tmp', join(cwd, '.git'))
@@ -228,7 +285,7 @@ it('refuses a redirected .git and rolls back HOME without spawning', async () =>
   expect(readdirSync(paths.root)).toEqual(['.local', 'repo'])
 })
 
-it('rolls back every workspace descriptor and HOME on launch failure', async () => {
+bwrapTest('rolls back every workspace descriptor and HOME on launch failure', async () => {
   const cwd = join(paths.root, 'repo')
   mkdirSync(join(cwd, '.git'), { recursive: true })
   vi.mocked(spawn).mockImplementationOnce(() => { throw Error('fixture') })

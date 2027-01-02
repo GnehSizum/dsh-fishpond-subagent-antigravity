@@ -59,6 +59,10 @@ it.each([
   [1, 'not signed in (unrecognized saved credential format)', 'unrecognized-format'],
   [1, 'failed to unmarshal token', 'parse-error'],
   [1, 'Signed in as fixture', 'startup-error'],
+  [1, 'Error: not signed in (saved credentials are expired or revoked); run \'agy login\' to sign in', 'expired-or-revoked'],
+  [1, 'Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host', 'network-error'],
+  [1, 'Error: could not verify saved credentials: tls: failed to verify certificate: SecPolicyCreateSSL error: 0', 'network-error'],
+  [1, 'Error: could not verify saved credentials: invalid_grant', 'verify-failed'],
   [null, 'Signed in as fixture', 'startup-error'],
   [0, 'Signed in as fixture\nnot signed in', 'not-signed-in'],
 ] as const)('classifies login output %#', (code, output, expected) => {
@@ -99,6 +103,7 @@ function mockLogin(output: string, code: number) {
       expect.objectContaining({ cwd: join(paths.temp, 'review'), env: {
         HOME: join(paths.temp, 'home'), TMPDIR: join(paths.temp, 'tmp'),
         ANTIGRAVITY_APP_DATA_DIR: join(paths.temp, 'data'), AGY_CLI_DISABLE_AUTO_UPDATE: '1',
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
       } }), expect.any(Function))
     expect(written?.equals(Buffer.from(json))).toBe(true)
     for (const buffer of [envelope, stdout, stderr]) expect(buffer.every(b => b === 0)).toBe(true)

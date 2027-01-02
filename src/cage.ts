@@ -197,7 +197,8 @@ export function seatbeltCommand(binary: string, fd: number, home: Home, workspac
     cwd, args: seatbeltArgs(binary, home.root, workspace, gitdir),
     env: {
       HOME: home.home, TMPDIR: join(home.root, 'tmp'), ANTIGRAVITY_APP_DATA_DIR: join(home.root, 'data'),
-      AGY_CLI_DISABLE_AUTO_UPDATE: '1', ...(workspace ? { PATH: '/bin' } : {}),
+      AGY_CLI_DISABLE_AUTO_UPDATE: '1', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+      ...(workspace ? { PATH: '/bin' } : {}),
     },
   }
 }

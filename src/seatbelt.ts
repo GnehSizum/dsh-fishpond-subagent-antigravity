@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { accessSync, constants, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { userInfo } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
 export const sandboxExec = '/usr/bin/sandbox-exec'
@@ -65,11 +65,13 @@ export function seatbeltWorkspace(cwd: string) {
 }
 
 export function seatbeltArgs(binary: string, root: string, workspace?: string, gitdir?: string) {
-  const args = ['-D', 'BIN=' + binary, '-D', 'PRIVATE=' + root]
+  const args = ['-D', 'BIN=' + binary, '-D', 'BIN_DIR=' + dirname(binary), '-D', 'PRIVATE=' + root]
   let profile = `${base}
 (allow process-fork)
 (allow signal process-info* (target same-sandbox))
-(allow file-read-metadata file-test-existence (literal "/etc" "/var" "/tmp"))
+(allow file-read-metadata file-test-existence (subpath "/System") (subpath "/Library")
+  (subpath "/usr") (subpath "/private") (subpath "/etc") (subpath "/var") (subpath "/tmp")
+  (subpath (param "BIN_DIR")))
 (allow file-read* file-test-existence (literal "/etc/hosts" "/private/etc/hosts"
   "/etc/resolv.conf" "/private/etc/resolv.conf" "/private/var/run/resolv.conf"))
 (allow network-outbound (remote ip "*:*") (literal "/private/var/run/mDNSResponder"))

@@ -12,13 +12,16 @@ import { keychainToken, privateHome, type TokenProvider } from '../src/oauth.ts'
 import { startAgyRun } from '../src/run.ts'
 import { probeSeatbelt, sandboxExec } from '../src/seatbelt.ts'
 
-type LoginStatus = 'signed-in' | 'not-signed-in' | 'unrecognized-format' | 'parse-error' | 'startup-error'
+type LoginStatus = 'signed-in' | 'not-signed-in' | 'expired-or-revoked' | 'verify-failed' | 'network-error' | 'unrecognized-format' | 'parse-error' | 'startup-error'
 
 export function classifyLogin(code: number | null, output: string): LoginStatus {
   if (code === null) return 'startup-error'
   if (/failed to unmarshal token/i.test(output)) return 'parse-error'
   if (/unrecognized saved credential format/i.test(output)) return 'unrecognized-format'
+  if (/expired or revoked/i.test(output)) return 'expired-or-revoked'
   if (/\bnot (?:signed|logged) in\b/i.test(output)) return 'not-signed-in'
+  if (/no such host|tls: failed to verify certificate|SecPolicyCreateSSL/i.test(output)) return 'network-error'
+  if (/could not verify saved credentials/i.test(output)) return 'verify-failed'
   // `agy login --status` is documented to exit 0 iff signed in. Do not make
   // success depend on one localized presentation string.
   if (code === 0) return 'signed-in'

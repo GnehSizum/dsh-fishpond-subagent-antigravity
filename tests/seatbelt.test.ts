@@ -39,6 +39,16 @@ vi.mock('../src/seatbelt.ts', async original => {
   }
 })
 
+it('allows metadata and existence checks needed by DNS/TLS without granting content reads', () => {
+  const args = seatbeltArgs('/bin/true', '/private/tmp/fixture')
+  const profile = args[args.indexOf('-p') + 1]
+  expect(args).toContain('BIN_DIR=/bin')
+  expect(profile).toContain('(allow file-read-metadata file-test-existence (subpath "/System")')
+  expect(profile).toContain('(subpath (param "BIN_DIR")))')
+  expect(profile).not.toContain('\n(allow file-read-metadata file-test-existence)')
+  expect(profile).toContain('(deny default file-test-existence mach-lookup)')
+})
+
 describe.skipIf(process.platform !== 'darwin')('macOS sandbox-exec', () => {
   let binary: string
   let cwd: string

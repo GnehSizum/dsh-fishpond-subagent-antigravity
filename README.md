@@ -12,7 +12,7 @@ A local one-shot Antigravity (Agy) subagent for DSH `0.4.0-rc.2`. It registers p
 
 - Node.js 24+ and an ACP-capable `~/.local/bin/agy` owned by the current user. It must be executable, non-empty and single-linked, with no symlinks, special bits or group/other write access.
 - **Linux x86_64** uses `/usr/bin/bwrap` with user namespaces, fd binding and seccomp. The host needs `/usr/bin/secret-tool` and an `agy login` personal Google OAuth session (service `gemini`, account `antigravity`).
-- **macOS arm64/x64** requires `/usr/bin/sandbox-exec` and a working default-deny profile. **The provider currently refuses macOS runs** until real OAuth and TLS in a private HOME are verified through a complete ACP prompt. Selecting Seatbelt explicitly keeps this check in place.
+- **macOS arm64/x64** requires `/usr/bin/sandbox-exec` and a working default-deny profile. The provider is enabled for macOS Seatbelt after a real host check on macOS 27.3.1 arm64 with Agy 1.6.7 (private-HOME sign-in and an empty ACP prompt). Isolation remains **restricted**; a real model run in `workspace-write` has not been separately validated.
 
 ## Build and install
 
@@ -25,7 +25,7 @@ Add the built directory with the DSH plugin manager or `dsh plugin --profile <na
 
 ### Manual macOS OAuth check
 
-On a trusted host, run `node tests/seatbelt-live.ts` to check Seatbelt, Agy 1.6.7 and loopback without accessing Keychain. **The macOS provider stays disabled**, even if the check succeeds.
+On a trusted host, run `node tests/seatbelt-live.ts` to check Seatbelt, Agy 1.6.7 and loopback without accessing Keychain. The macOS provider is already enabled in this version; the manual check only reports diagnostics.
 
 Only with fresh, explicit user authorization, run `node tests/seatbelt-live.ts --live` once. After preflight the host attempts one Keychain lookup, decodes the go-keyring envelope if present and writes the credential to a private HOME. If `keychainAttempts` is 1, the authorization is spent. Do not retry.
 
@@ -33,9 +33,7 @@ Only with fresh, explicit user authorization, run `node tests/seatbelt-live.ts -
 2. Only `loginStatus: signed-in` allows the fixed short ACP prompt under the same restrictions and private HOME. All other results stop at `stage: login-status`. A positive status alone does not establish remote authentication or TLS success.
 3. Check `stage`, `loginStatus`, `keychainAttempts` and `cleaned` (private tree removed, or `null` before HOME setup completes). RPC failures may also include an integer `rpcCode` and the exact allowlisted `rpcMessage` `Authentication required`. Raw output, credentials and prompt text are never printed.
 
-On 2027-01-02, the previous authorized attempt on macOS 27.3.1 arm64 with Agy 1.6.7 used its one lookup (`keychainAttempts: 1`), passed `initialize`, failed at `session/new` (`stage: session/rpc`) and removed the private tree (`cleaned: true`). It predates the login check and did not establish the cause. That authorization has expired.
-
-A second authorized check on the same host used its one lookup and stopped at `stage: login-status` with `loginStatus: startup-error`. Both authorizations are spent. Synthetic diagnosis then found that the Seatbelt profile blocked Agy's DNS/TLS metadata path and lacked explicit file-based token storage. The profile now allows metadata and existence checks for system directories and the Agy install directory (not file contents outside the allowed paths), and Seatbelt launches set `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`. Real sign-in remains unverified pending a fresh authorization.
+On 2027-01-02 on macOS 27.3.1 arm64 with Agy 1.6.7, two authorized checks identified missing Seatbelt DNS/TLS metadata permissions and the need for explicit file-token storage. A third single authorized check after those fixes returned `{stage: completed, loginStatus: signed-in, keychainAttempts: 1, cleaned: true}`. The provider is now enabled for macOS. Each `--live` authorization is single-use.
 
 ## Configuration
 
@@ -52,7 +50,7 @@ See `cordis.patch.yml` for the default plugin entry.
 - In `workspace-write`, only the selected workspace and private scratch space are writable. Tool decisions reject writes outside the workspace, through links or to any case variant of `.git`. Nested orchestration and dangerous commands are rejected. Unknown tools are denied by default.
 - Linux binds the workspace and protects its top-level `.git` with a read-only mount. It exposes only `/bin/sh` for shell commands. The host HOME, keyring and DBus are not mounted. The network namespace is shared with IPv4/IPv6 socket filtering.
 - Seatbelt provides **restricted**, path-based access for Agy and its descendants. It lacks bwrap's mount and PID namespaces. The profile denies host HOME content access apart from the selected project, executable and validated Git metadata; it permits file existence and metadata queries for system directories and the Agy install directory so DNS/TLS works. A linked worktree must have a matching back-reference in `.git/worktrees/<id>/gitdir`. Only the referenced metadata directory is additionally readable. The profile protects `.git` case-insensitively. It allows outbound IP and local loopback listeners. Availability depends on macOS and its deprecated `sandbox-exec`.
-- Each call uses a private HOME (0700). The host writes only the per-call OAuth copy at `.gemini/antigravity-cli/antigravity-oauth-token` (exclusive creation, 0600), clears the input buffer and removes the private tree after close, cancellation, timeout or launch failure. Seatbelt also uses private temp and app data directories. Its candidate host lookup targets Keychain service `gemini`, account `antigravity-unified`. The child has no Keychain access. Seatbelt launches set `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so Agy reads this private-HOME file instead of the macOS Keychain. Synthetic credentials reached `session/new` on Agy 1.6.7 and were rejected. Real sign-in remains unverified.
+- Each call uses a private HOME (0700). The host writes only the per-call OAuth copy at `.gemini/antigravity-cli/antigravity-oauth-token` (exclusive creation, 0600), clears the input buffer and removes the private tree after close, cancellation, timeout or launch failure. Seatbelt also uses private temp and app data directories. Its candidate host lookup targets Keychain service `gemini`, account `antigravity-unified`. The child has no Keychain access. Seatbelt launches set `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so Agy reads this private-HOME file instead of the macOS Keychain. A real host check on macOS 27.3.1 arm64 with Agy 1.6.7 completed private-HOME sign-in and an empty ACP short reply; a real model run in `workspace-write` has not been separately validated.
 - **Network destinations are unrestricted. Prompt and project content may reach the model service. Keep secrets out of both.**
 - Only Agy-reported models `gemini-4-neon-high`, `gemini-4-neon`, `gemini-3.5-flash`, or `gemini-3.1-pro` are accepted (optional `google/` or `models/` prefix). Model mismatch, session mismatch, unknown events, oversized output, and abnormal exit fail closed.
 

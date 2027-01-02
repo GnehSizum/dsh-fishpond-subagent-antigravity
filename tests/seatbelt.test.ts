@@ -91,11 +91,6 @@ describe.skipIf(process.platform !== 'darwin')('macOS sandbox-exec', () => {
     expect(paths.temp).toBe('')
   })
 
-  it('keeps production OAuth closed pending real private-HOME authentication', async () => {
-    await expect(spawnCagedAgy(signal, undefined, cwd)).rejects.toThrow('OAuth is unverified')
-    expect(paths.temp).toBe('')
-  })
-
   it('refuses redirects, home, git paths and forged external gitdirs', () => {
     const git = join(cwd, '.git')
     symlinkSync(paths.root, git)

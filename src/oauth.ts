@@ -6,6 +6,7 @@ const limit = 64 * 1024
 export type TokenProvider = (signal: AbortSignal) => Buffer | Promise<Buffer>
 
 function lookup(signal: AbortSignal): Promise<Buffer> {
+  if (process.platform === 'darwin') return keychainToken(signal)
   if (process.platform !== 'linux') throw Error('OAuth unavailable')
   const { DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR, HOME } = process.env
   return readSecret(signal, '/usr/bin/secret-tool', ['lookup', 'service', 'gemini', 'username', 'antigravity'],

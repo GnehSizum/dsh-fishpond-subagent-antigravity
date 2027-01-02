@@ -244,8 +244,6 @@ export async function spawnCagedAgy(
         }
         detail = 'Unsafe Seatbelt workspace or git metadata'
         if (workspace !== undefined) seatbeltWorkspace(workspace)
-        // Keep the public provider closed until private-HOME authentication is proven.
-        if (!provider) throw new CageError('Seatbelt unavailable: private HOME OAuth is unverified')
       } else {
         if (!lstatSync(bwrap).isFile()) throw new CageError('Cage unavailable')
         accessSync(bwrap, constants.X_OK)
